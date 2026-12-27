@@ -34,7 +34,7 @@ Keep this list short: these are the only places that can conflict.
 | `viewer/studio/viewer.js` | playback speed |
 | `scripts/kimodo_retarget.py`, `image_to_3dlab/motions/presets.json`, `tests/test_autorig_api.py` | shoulders, heel strike, loops, `--lean`, `--smooth`, `--fist`; idle moves are not kept in place |
 
-New files: `extensions/`, `viewer/extensions_api.py`, `viewer/studio/extensions.js`, `tests/test_extensions.py`.
+New files: `start.sh` (starts the studio for Service Manager), `extensions/`, `viewer/extensions_api.py`, `viewer/studio/extensions.js`, `tests/test_extensions.py`.
 
 ## Taking a new upstream version
 
@@ -45,4 +45,4 @@ New files: `extensions/`, `viewer/extensions_api.py`, `viewer/studio/extensions.
 3. Run the tests without touching the studio's environment (`GIT_CONFIG_GLOBAL` keeps a personal tag-signing setting out of the installer tests):
    `GIT_CONFIG_GLOBAL=/dev/null uv run --no-sync --with 'pytest>=8.2' --with pytest-xdist python -m pytest -q -n 2`
    On v0.9.0, four tests fail on this Mac with upstream's own code too: `test_glb_views` (1), `test_matte` (2), `test_setup_available_reports_missing_uv`.
-4. Restart the studio and open every extension tab.
+4. Restart the studio (`./start.sh`, or Service Manager) and open every extension tab.
