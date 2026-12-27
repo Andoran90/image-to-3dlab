@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Примерочная</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./fitting.css">
+<script src="../../viewer/request-header.js"></script>
+<script type="importmap">{"imports": {"three": "../../viewer/vendor/three.module.js", "three/addons/": "../../viewer/vendor/"}}</script>
+<body>
+<aside id="left">
+  <header><a href="../../viewer/studio.html">← Студия</a><h1>Примерочная</h1></header>
+  <label>Тело <select id="body"></select></label>
+  <label>Наряд <select id="outfit"></select></label>
+  <div class="row"><input id="outfitName" aria-label="Имя наряда" placeholder="Имя наряда"><button id="save" class="main">Сохранить</button></div>
+  <h2>Детали</h2>
+  <ul id="parts"></ul>
+  <p id="empty">Пока пусто. Выбери место и деталь ниже.</p>
+  <div class="card">
+    <label>Место <select id="slot"></select></label>
+    <label>Деталь <select id="source"></select></label>
+    <label class="check"><input type="checkbox" id="asInFile"> Поставить как в файле</label>
+    <div class="row"><button id="add" class="main">Надеть</button><button id="upload">Загрузить GLB…</button><input type="file" id="file" accept=".glb" hidden></div>
+  </div>
+</aside>
+<main id="stage">
+  <canvas id="canvas"></canvas>
+  <div id="views"><button data-view="0">Спереди</button><button data-view="42">¾</button><button data-view="90">Сбоку</button><button data-view="180">Сзади</button><button data-view="game">Как в игре</button></div>
+  <p id="hint">Тяни деталь мышью, чтобы сдвинуть. С Shift — повернуть, с Alt — размер. Пустое место крутит камеру.</p>
+  <p id="message" role="status"></p>
+  <div id="player">
+    <div id="clips"></div>
+    <div class="row">
+      <button id="prev" aria-label="Кадр назад">◀︎</button><button id="play">Пауза</button><button id="next" aria-label="Кадр вперёд">▶︎</button>
+      <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Кадр движения"><output id="frame">0 / 0</output>
+      <div id="speeds" role="group" aria-label="Скорость"></div>
+    </div>
+  </div>
+</main>
+<aside id="right" hidden>
+  <h2 id="partName"></h2>
+  <label>Кость <select id="bone"></select></label>
+  <label class="check"><input type="checkbox" id="skinned"> Тянется вместе с телом</label>
+  <label class="check"><input type="checkbox" id="pair"> Пара: такая же с другой стороны</label>
+  <div id="sliders"></div>
+  <h2>Прячет под собой</h2>
+  <div id="hides"></div>
+  <div class="row wrap"><button id="refit">Поставить заново</button><button id="undo">Отменить (⌘Z)</button><button id="remove">Снять</button></div>
+</aside>
+<script type="module" src="./main.js"></script>

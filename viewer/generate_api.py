@@ -38,6 +38,7 @@ import activity_api
 import addons_api
 import backend_catalog
 import bug_report_api
+import extensions_api
 import fixspot_api
 import hf_api
 import image_api
@@ -3092,6 +3093,10 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _route_post(self) -> None:
         parts = self._path_parts()
+        if parts[:2] == ["api", "ext"]:   # local extensions (extensions/README.md)
+            self._send_json(*extensions_api.post(OUTPUT_ROOT, parts[2:], parse_qs(urlparse(self.path).query),
+                                                 int(self.headers.get("Content-Length", "0") or 0), self.rfile.read))
+            return
         if parts == ["api", "skins"]:
             self._skins_post([])
             return
@@ -3786,6 +3791,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             return
         parts = self._path_parts()
+        if parts[:2] == ["api", "ext"]:   # local extensions (extensions/README.md)
+            self._send_json(*extensions_api.get(OUTPUT_ROOT, parts[2:], parse_qs(urlparse(self.path).query)))
+            return
         if parts[:2] == ["api", "skins"]:
             self._skins_get(parts[2:])
             return
