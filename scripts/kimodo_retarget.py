@@ -288,6 +288,10 @@ def map_skintokens_to_soma(parents: dict[str, str | None], heads: dict[str, np.n
         fingers = [past_hand] if past_hand else [_chain(c, kids) for c in kids[hand]]
         # SkinTokens leaves fingers out for mitten-like hands (a mech: 22 bones, not 52).
         # Anything short of a full hand moves stiffly with SOMA's middle finger.
+        if len(fingers) == 2:   # A thumb and a mitten; the thumb is not a middle finger
+            thumb = min(fingers, key=lambda f: np.linalg.norm(heads[f[0]] - heads[hand]))
+            m.update(_spread(thumb, [f"{lr}HandThumb{i}" for i in (1, 2, 3)]))
+            fingers = [f for f in fingers if f is not thumb]
         if len(fingers) != 5:
             for fch in fingers:
                 m.update(_spread(fch, [f"{lr}HandMiddle{i}" for i in (2, 3, 4)]))
@@ -374,6 +378,18 @@ def rest_alignment(parents, heads, mapping, axes, tpose) -> dict[str, np.ndarray
         want = axes @ (tpose[k] - tpose[j])
         have = heads[c] - heads[b]
         if np.linalg.norm(want) > 1e-6 and np.linalg.norm(have) > 1e-6:
+            # Only turn a foot left or right. Its pitch is the sole's: matching SOMA's foot bone
+            # (21 degrees down at rest) tipped a flat sole up.
+            if mapping[b].endswith("Foot"):
+                up = axes @ np.array([0.0, 1.0, 0.0])
+                have, want = have - up * (have @ up), want - up * (want @ up)
+                if np.linalg.norm(have) < 1e-6 or np.linalg.norm(want) < 1e-6:
+                    continue
+            # A collarbone's slope is the character's design too; levelling it fully shrugs the
+            # shoulders. 0.3 matches a test character's arms-down picture; an A-pose rest is partly lowered.
+            if mapping[b].endswith("Shoulder"):
+                have, want = have / np.linalg.norm(have), want / np.linalg.norm(want)
+                want = have + 0.3 * (want - have)
             out[b] = rotation_between(have, want)
     # A hand forks into fingers, so it has no single direction to swing; left at rest it
     # kept the A-pose angle while its forearm was swung up, bending every wrist inward.
@@ -691,7 +707,7 @@ def plant_feet(frames, rest, parents, order, tails, mapping, floor: float, heigh
         rest_lift = rest_ankle - floor                      # the ankle rides this high at rest
         rest_tip_gap = float(tails[tip_bone] @ up) - rest_ankle   # the tip above the ankle
         bend = (rest[foot][:3, :3].T @ rest[toe][:3, :3]) if toe is not None else None
-        turns, planted = [], []
+        turns, planted, bends = [], [], []
         for world, root in frames:
             pose = pose_matrices(rest, parents, order, world, root)
             ankle = pose[foot][:3, 3]
@@ -699,6 +715,7 @@ def plant_feet(frames, rest, parents, order, tails, mapping, floor: float, heigh
             planted.append(on)
             if not on:
                 turns.append(0.0)
+                bends.append(0.0)
                 continue
             probe = dict(world)
             if toe is not None:
@@ -708,12 +725,23 @@ def plant_feet(frames, rest, parents, order, tails, mapping, floor: float, heigh
             span = float(np.linalg.norm(arm))
             if span < 1e-9:
                 turns.append(0.0)
+                bends.append(0.0)
                 continue
             have = float(np.arcsin(np.clip(float(arm @ up) / span, -1.0, 1.0)))
             want = float(np.arcsin(np.clip(rest_tip_gap / span, -1.0, 1.0)))
+            bends.append(1.0)
             turns.append(have - want)                       # tilt_to_pitch takes off this much
         if not any(planted):
             continue
+        # What a planted foot is off by most of the time is the rest-pose error, and goes.
+        # A big swing away from that is the move (a heel strike, a toe-off): it fades out of the
+        # correction from 5 degrees and is left whole from 15.
+        usual = float(np.median([t for t, on in zip(turns, planted, strict=True) if on]))
+        for index, on in enumerate(planted):
+            if on:
+                swing = turns[index] - usual
+                bends[index] = float(np.clip((15.0 - abs(np.degrees(swing))) / 10.0, 0.0, 1.0))
+                turns[index] = usual + swing * bends[index]
         smoothed = _moving_average(np.array(turns), smooth_frames)
         # Keep the exact turn on a planted foot; let smoothing carry a foot that lifts.
         angle = np.where(planted & (np.abs(turns) > np.abs(smoothed)), turns, smoothed)
@@ -721,7 +749,9 @@ def plant_feet(frames, rest, parents, order, tails, mapping, floor: float, heigh
             if not planted[index]:
                 continue
             if toe is not None:
-                world[toe] = world[foot] @ bend
+                world[toe] = quaternions_to_matrices(_slerp(
+                    matrices_to_quaternions(np.asarray(world[toe])),
+                    matrices_to_quaternions(world[foot] @ bend), bends[index]))
             if abs(float(angle[index])) < 1e-9:
                 continue
             pose = pose_matrices(rest, parents, order, world, root)
@@ -889,6 +919,147 @@ def in_place_frames(frames, up=Z_UP):
     origin = frames[0][1]
     return [(world_rot, root_pos - _horizontal(root_pos - origin, up))
             for world_rot, root_pos in frames]
+
+
+def _hand_parts(order, parents, mapping, lr):
+    """(upper arm, forearm, hand, thumb chain, finger chains) of one side."""
+    kids = _children(parents)
+    hand = next((b for b in order if mapping[b] == f"{lr}Hand"), None)
+    if hand is None:
+        return None
+    chains = [_chain(c, kids) for c in kids[hand]]
+    thumb = next((c for c in chains if "Thumb" in mapping[c[0]]), [])
+    return parents[parents[hand]], parents[hand], hand, thumb, [c for c in chains if c is not thumb]
+
+
+def share_twist(frames, rest, parents, order, mapping, share: float = 0.5):
+    """Let a forearm take part of its hand's roll. The skeleton has no twist bones, so a hand
+    that rolls alone wrings the wrist like a sweet wrapper."""
+    out = []
+    parts = [p for p in (_hand_parts(order, parents, mapping, lr) for lr in ("Left", "Right")) if p]
+    for world, root in frames:
+        world = dict(world)
+        for _, fore, hand, _, _ in parts:
+            along = rest[hand][:3, 3] - rest[fore][:3, 3]
+            turn_fore = world[fore] @ rest[fore][:3, :3].T
+            axis = turn_fore @ along
+            axis = axis / np.linalg.norm(axis)
+            q = matrices_to_quaternions(world[hand] @ rest[hand][:3, :3].T @ turn_fore.T)
+            roll = 2 * np.arctan2(float(q[1:] @ axis), float(q[0]))
+            roll = (roll + np.pi) % (2 * np.pi) - np.pi
+            world[fore] = _rotate_about(axis, share * roll) @ world[fore]
+        out.append((world, root))
+    return out
+
+
+def close_fists(frames, rest, parents, order, mapping, tails, amount: float, up=Z_UP):
+    """Curl the fingers into a fist (1) or part way (0.3 is a relaxed hand), whatever the clip
+    says: the clips carry open hands."""
+    plans = []
+    for lr in ("Left", "Right"):
+        parts = _hand_parts(order, parents, mapping, lr)
+        if parts is None or not parts[4]:
+            continue
+        _, fore, hand, thumb, chains = parts
+        long = max(chains, key=len)
+        along = tails[long[-1]] - rest[long[0]][:3, 3]
+        along = along / np.linalg.norm(along)
+        side = (rest[thumb[0]][:3, 3] if thumb else rest[fore][:3, 3]) - rest[long[0]][:3, 3]
+        side = side - along * (side @ along)
+        side = side / np.linalg.norm(side)
+        palm = np.cross(along, side)
+        inward = rest[order[0]][:3, 3] - rest[hand][:3, 3]   # hanging hands face the body
+        if palm @ inward < 0:
+            palm = -palm
+        curl = np.cross(along, palm)
+        for chain in chains:
+            for b, angle in zip(chain, np.cumsum([75, 85, 60][:len(chain)]), strict=False):
+                plans.append((hand, b, _rotate_about(curl, np.radians(angle * amount))))
+        if thumb:
+            tip = tails[thumb[-1]] - rest[thumb[0]][:3, 3]
+            fold = np.cross(tip / np.linalg.norm(tip), palm - 0.9 * side)
+            fold = fold / np.linalg.norm(fold)
+            for b, angle in zip(thumb, np.cumsum([30, 30, 35][:len(thumb)]), strict=False):
+                plans.append((hand, b, _rotate_about(fold, np.radians(angle * amount))))
+    out = []
+    for world, root in frames:
+        world = dict(world)
+        for hand, b, bent in plans:
+            world[b] = world[hand] @ rest[hand][:3, :3].T @ bent @ rest[b][:3, :3]
+        out.append((world, root))
+    return out
+
+
+def spread_seam(frames, end_pose, up=Z_UP):
+    """Share the gap between a cycle's end and its start over the whole cycle. Blending only
+    the last frames hides the same gap in a third of a second, which reads as a jerk."""
+    count = len(frames)
+    first_world, first_root = frames[0]
+    last_world, last_root = end_pose
+    still = np.array([1.0, 0.0, 0.0, 0.0])
+    fix = {b: matrices_to_quaternions(np.asarray(first_world[b]) @ np.asarray(last_world[b]).T) for b in first_world}
+    rise = float((np.asarray(first_root) - np.asarray(last_root)) @ up)
+    out = []
+    for t, (world, root) in enumerate(frames):
+        share = t / count
+        out.append(({b: quaternions_to_matrices(_slerp(still, fix[b], share)) @ np.asarray(m)
+                     for b, m in world.items()}, np.asarray(root) + up * rise * share))
+    return out
+
+
+def smooth_lift(frames, plain_roots, sigma: float, up=Z_UP):
+    """Grounding lifts the whole body frame by frame to keep soles out of the floor; spread
+    that lift over time, or a heel that meets the floor jolts the head."""
+    lift = np.array([(root - plain) @ up for (_, root), plain in zip(frames, plain_roots, strict=True)])
+    reach = int(np.ceil(3 * sigma))
+    weights = np.exp(-0.5 * (np.arange(-reach, reach + 1) / sigma) ** 2)
+    index = (np.arange(len(lift))[:, None] + np.arange(-reach, reach + 1)[None]) % len(lift)
+    calm = lift[index] @ (weights / weights.sum())
+    return [(world, root + up * float(c - was)) for (world, root), c, was in zip(frames, calm, lift, strict=True)]
+
+
+def lean_frames(frames, order, mapping, axes, degrees: float):
+    """Tip everything above the hips forward by `degrees`; the legs keep their own turns."""
+    th = np.radians(degrees)
+    turn = axes @ np.array([[1, 0, 0], [0, np.cos(th), -np.sin(th)], [0, np.sin(th), np.cos(th)]]) @ axes.T
+    legs = ("Leg", "Shin", "Foot", "ToeBase", "ToeEnd")
+    return [({b: (world[b] if mapping[b].endswith(legs) else turn @ world[b]) for b in order}, root)
+            for world, root in frames]
+
+
+def smooth_motion(frames, order, sigma: float, wrap: bool):
+    """A Gaussian over time on every bone and the root, `sigma` in frames. For calm moves whose
+    clip was joined from several prompts and twitches at the joins."""
+    reach = int(np.ceil(3 * sigma))
+    weights = np.exp(-0.5 * (np.arange(-reach, reach + 1) / sigma) ** 2)
+    weights /= weights.sum()
+    count = len(frames)
+    index = np.arange(count)[:, None] + np.arange(-reach, reach + 1)[None]
+    index = index % count if wrap else np.clip(index, 0, count - 1)
+    roots = np.einsum("w,twk->tk", weights, np.array([root for _, root in frames])[index])
+    worlds = [{} for _ in frames]
+    for b in order:
+        q = matrices_to_quaternions(np.array([world[b] for world, _ in frames]))
+        for t in range(1, count):
+            if q[t] @ q[t - 1] < 0:
+                q[t] = -q[t]
+        near = q[index]
+        near = near * np.where(np.einsum("twk,tk->tw", near, q) < 0, -1.0, 1.0)[..., None]
+        for t, m in enumerate(quaternions_to_matrices(np.einsum("w,twk->tk", weights, near))):
+            worlds[t][b] = m
+    return list(zip(worlds, roots, strict=True))
+
+
+def close_loop(frames, rest, parents, order, height: float):
+    """End a cycle on its first frame, so a player that jumps from the last key to the first
+    shows no jump. Replaces a last frame that already stands there, else adds one."""
+    gaps = _step_gaps(frames, rest, parents, order, height)
+    gap = loop_gap(frames, rest, parents, order, height)
+    if gap > 2 * max(gaps):   # it ends somewhere else (a punch that steps forward): closing it would teleport
+        return list(frames)
+    near = gap < 0.5 * float(np.median(gaps))
+    first = ({b: np.array(m) for b, m in frames[0][0].items()}, np.array(frames[0][1]))
+    return (frames[:-1] if near else list(frames)) + [first]
 
 
 def _slerp(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
@@ -1312,6 +1483,13 @@ def main() -> None:  # pragma: no cover - needs bpy
                     help="fingers move rigidly with the hand (for gloves, mittens or bad hand weights)")
     ap.add_argument("--arm-spread", type=float, default=0.0,
                     help="degrees to tilt hanging arms outward, for bulky characters (try 8-15)")
+    ap.add_argument("--lean", type=float, default=0.0,
+                    help="degrees to tip the body forward above the hips (walks that lean back)")
+    ap.add_argument("--fist", type=float, default=0.0,
+                    help="curl the fingers: 1 is a fist, 0.3 a relaxed hand")
+    ap.add_argument("--smooth", type=float, default=0.0,
+                    help="smooth the motion over time, in frames (3-5 for an idle that twitches; "
+                         "leave off for strikes)")
     args = ap.parse_args()
 
     import bpy
@@ -1351,6 +1529,8 @@ def main() -> None:  # pragma: no cover - needs bpy
     align = None if args.no_align else rest_alignment(parents, heads, mapping, axes, tpose)
     frames = list(retarget_pose_frames(rest, parents, order, mapping, axes, g, hips,
                                        scale, align, frame, args.arm_spread))
+    if args.lean:
+        frames = lean_frames(frames, order, mapping, axes, args.lean)
     clearance = None if args.no_clearance else body_proxy(arm, mapping, heads, tails, up)
     if clearance is not None:
         clear_arms(frames, rest, parents, order, tails, clearance)
@@ -1383,7 +1563,10 @@ def main() -> None:  # pragma: no cover - needs bpy
                                            keep_whole=args.keep_whole,
                                            moving=moving_frames(travelling, height, up))
         trim = (start, end, candidates)
-        frames = frames[start:end]
+        whole, frames = frames, frames[start:end]
+        if not args.keep_whole and end < len(whole):
+            frames = spread_seam(frames, whole[end], up)
+    plain_roots = [np.array(root) for _, root in frames]
     if not args.no_ground and skinned_soles:
         dip = penetration(track(frames), floor, height, up)
         frames = tip_feet_out_of_floor(frames, rest, parents, order, tails, mapping, floor,
@@ -1394,16 +1577,26 @@ def main() -> None:  # pragma: no cover - needs bpy
         frames = ground_frames(frames, rest, parents, order, tails, mapping, floor, up,
                                track=track(frames))
     blend = LOOP_BLEND_FRAMES
-    if args.loop:
+    if args.loop and args.keep_whole:
         seam_gap = loop_gap(frames, rest, parents, order, height, up)
         blend = seam_blend_frames(seam_gap, height)
         frames = blend_loop(frames, 0, len(frames), blend, up=up)
         if args.keep_whole:
             frames = trim_duplicate_tail(frames, rest, parents, order, height, up)
+    if args.smooth:
+        frames = smooth_motion(frames, order, args.smooth, wrap=args.loop)
     if not args.no_ground:
         frames = plant_feet(frames, rest, parents, order, tails, mapping, floor, height, up)
         frames = lift_above_floor(frames, rest, parents, order, tails, mapping, floor, up,
                                   track=track(frames))
+        if args.loop and not args.keep_whole:
+            frames = smooth_lift(frames, plain_roots, 4.0, up)
+    frames = share_twist(frames, rest, parents, order, mapping)
+    if args.fist:
+        frames = close_fists(frames, rest, parents, order, mapping, tails, args.fist, up)
+
+    if args.loop:
+        frames = close_loop(frames, rest, parents, order, height)
 
     after_tilt = planted_tilt(frames, rest, parents, order, tails, mapping, floor, height, up)
     after_pen = penetration(track(frames), floor, height, up)

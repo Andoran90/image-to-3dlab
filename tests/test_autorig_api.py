@@ -174,9 +174,10 @@ def test_an_old_move_name_still_finds_the_move_that_replaced_it(tmp_path, motion
 def test_each_move_says_whether_it_stays_in_place(tmp_path, motions):
     # Loops travel nowhere in a game; one-offs keep their travel. presets.json says which, per move.
     shipped = {p["id"]: p for p in aa.presets()}
-    for move in ("idle", "walk", "run_b", "sneak", "strafe_left_b", "strafe_right", "walk_woman"):
+    for move in ("walk", "run_b", "sneak", "strafe_left_b", "strafe_right", "walk_woman"):
         assert aa.default_in_place(shipped[move]) is True, move
-    for move in ("jump", "roll", "punch", "death", "cheer", "robot_dance", "sit_b"):
+    # idle too: pinning the hips of a move that only breathes and shifts its weight makes the feet slide
+    for move in ("idle", "idle_restless", "jump", "roll", "punch", "death", "cheer", "robot_dance", "sit_b"):
         assert aa.default_in_place(shipped[move]) is False, move
 
 
