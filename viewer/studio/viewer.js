@@ -492,6 +492,7 @@ export function createStudioViewer({ stage, logoUrl, onClipChange, onCameraChang
           });
           player.select(loaded.rig.animations[0]);
           player.action.setLoop(THREE.LoopRepeat, Infinity);
+          player.mixer.timeScale = speed;
           if (autoplay) player.play();
         }
         // keep wireframe and skeleton on across models and moves
@@ -572,6 +573,7 @@ export function createStudioViewer({ stage, logoUrl, onClipChange, onCameraChang
   let facing = null;
   function setFacing(forward) { facing = forward || null; }
 
+  let speed = 1;   // slow motion, kept across moves
   function setClips(items, { restUrl = null, index = 0, still = false, keepCamera = false } = {}) {
     clips = items;
     clipBar.hidden = !items.length && !restUrl;
@@ -582,7 +584,8 @@ export function createStudioViewer({ stage, logoUrl, onClipChange, onCameraChang
       <button class="ghost" data-clip-act="rest" data-tip="Reset pose: stop and show the character in its rest pose">Reset pose</button>
       <span class="sep"></span>`) + `
       ${items.map((clip, i) => `<button class="chip" data-clip="${i}" aria-pressed="${i === clipIndex}">${clip.name}</button>`).join('')}`
-      + (still ? '' : `<span class="scrubber"><input type="range" class="scrub" data-scrub min="0" max="1000" value="0" aria-label="Scrub through the move"><span class="meta frame" data-frame>frame 0</span></span>`);
+      + (still ? '' : `<span class="scrubber"><input type="range" class="scrub" data-scrub min="0" max="1000" value="0" aria-label="Scrub through the move"><span class="meta frame" data-frame>frame 0</span></span>
+      <select data-speed aria-label="Playback speed" title="Playback speed" style="width:auto;flex:none;background:var(--raise);border:1px solid var(--line);border-radius:7px;padding:4px">${[1, .5, .25, .1].map((s) => `<option value="${s}" ${s === speed ? 'selected' : ''}>${s}×</option>`).join('')}</select>`);
     if (clipIndex >= 0) onClipChange?.(items[clipIndex]);
     clipBar.dataset.rest = restUrl || '';
     if (clipIndex >= 0) load(items[clipIndex].url, { label: items[clipIndex].name, autoplay: true, keepCamera });
@@ -591,6 +594,11 @@ export function createStudioViewer({ stage, logoUrl, onClipChange, onCameraChang
 
   // the scrubber: shows where the move is; dragging pauses and moves to that moment
   const FPS = 30;
+  clipBar.addEventListener('change', (event) => {   // slow motion
+    if (!event.target.matches('[data-speed]')) return;
+    speed = Number(event.target.value);
+    if (player) player.mixer.timeScale = speed;
+  });
   function syncScrub(time = 0, duration = 0) {
     const scrub = clipBar.querySelector('[data-scrub]'), label = clipBar.querySelector('[data-frame]');
     if (!scrub || scrub.matches(':active')) return;
